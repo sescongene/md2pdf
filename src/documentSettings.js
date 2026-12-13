@@ -23,7 +23,17 @@ export const DEFAULT_FONT = 'lora';
 export const DEFAULT_PAPER = 'A4';
 export const DEFAULT_MARGIN = 54;
 
+export const DEFAULT_ELEMENT_MARGINS = {
+  h1: [0, 0, 16, 0],
+  h2: [8, 0, 7, 0],
+  h3: [8, 0, 7, 0],
+  h4: [8, 0, 7, 0],
+  h5: [8, 0, 7, 0],
+  paragraph: [0, 0, 12, 0],
+};
+
 const POINTS_PER_UNIT = { in: 72, cm: 72 / 2.54 };
+const MIN_ELEMENT_SPACE = 36;
 
 export function toPoints(value, unit) {
   return value * POINTS_PER_UNIT[unit];
@@ -33,8 +43,22 @@ export function displayMargin(points, unit) {
   return String(Number((points / POINTS_PER_UNIT[unit]).toFixed(3)));
 }
 
-export function maxMargin(paper) {
-  return (PAPER_SIZES[paper].width - 144) / 2;
+export function maxMargin(paper, elementMargins = DEFAULT_ELEMENT_MARGINS) {
+  const { width, height } = PAPER_SIZES[paper];
+  return Math.min(
+    (width - 144) / 2,
+    ...Object.values(elementMargins).flatMap(([top, right, bottom, left]) => [
+      (width - left - right - MIN_ELEMENT_SPACE) / 2,
+      (height - top - bottom - MIN_ELEMENT_SPACE) / 2,
+    ]),
+  );
+}
+
+export function elementMarginLimits(paper, pageMargin) {
+  const { width, height } = PAPER_SIZES[paper];
+  const horizontal = Math.max(0, width - 2 * pageMargin - MIN_ELEMENT_SPACE);
+  const vertical = Math.max(0, height - 2 * pageMargin - MIN_ELEMENT_SPACE);
+  return [vertical, horizontal, vertical, horizontal];
 }
 
 export const STARTER_MARKDOWN = `# A Quiet Morning

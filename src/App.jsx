@@ -1,18 +1,21 @@
 import { useMemo, useRef, useState } from 'react';
+import { isolateHistory } from '@codemirror/commands';
 import {
-  ChevronDown, CodeXml, Download, Eye, FilePlus2, FileText, LockKeyhole, Minus,
+  ChevronDown, CodeXml, Download, Eye, FilePlus2, FileText, ImagePlus, LockKeyhole, Minus,
   Plus, Ruler, Type,
 } from 'lucide-react';
+import ElementMargins from './ElementMargins.jsx';
 import MarkdownEditor from './MarkdownEditor.jsx';
 import PdfPreview from './PdfPreview.jsx';
 import {
-  DEFAULT_FONT, DEFAULT_MARGIN, DEFAULT_PAPER, FONT_GROUPS, PAPER_SIZES,
+  DEFAULT_ELEMENT_MARGINS, DEFAULT_FONT, DEFAULT_MARGIN, DEFAULT_PAPER, FONT_GROUPS, PAPER_SIZES,
   STARTER_MARKDOWN, displayMargin, maxMargin, toPoints,
 } from './documentSettings.js';
+import { loadImage } from './loadImage.js';
 import { usePdf } from './usePdf.js';
 
 function SettingsBar({
-  font, setFont, paper, setPaper, marginText, unit, updateMargin, switchUnit, valid, limit,
+  font, setFont, paper, setPaper, marginText, unit, updateMargin, switchUnit, marginError, limit, children,
 }) {
   return (
     <section className="settings-bar" aria-label="PDF settings">
@@ -42,7 +45,7 @@ function SettingsBar({
       </div>
 
       <div className="setting margin-setting">
-        <label htmlFor="margin"><Ruler size={15} />Margins</label>
+        <label htmlFor="margin"><Ruler size={15} />Page margins</label>
         <div className="margin-controls">
           <input
             id="margin"
@@ -54,16 +57,17 @@ function SettingsBar({
             value={marginText}
             onChange={(event) => updateMargin(event.target.value)}
             aria-label={`Margins on all sides, in ${unit === 'in' ? 'inches' : 'centimeters'}`}
-            aria-invalid={!valid}
-            aria-describedby={!valid ? 'margin-error' : undefined}
+            aria-invalid={Boolean(marginError)}
+            aria-describedby={marginError ? 'margin-error' : undefined}
           />
           <div className="unit-toggle" role="group" aria-label="Margin unit">
             <button type="button" aria-label="Inches" aria-pressed={unit === 'in'} onClick={() => switchUnit('in')}>in</button>
             <button type="button" aria-label="Centimeters" aria-pressed={unit === 'cm'} onClick={() => switchUnit('cm')}>cm</button>
           </div>
         </div>
-        {!valid && <p className="margin-error" id="margin-error" role="alert">Enter 0–{limit} {unit}.</p>}
+        {marginError && <p className="margin-error" id="margin-error" role="alert">{marginError}</p>}
       </div>
+      {children}
     </section>
   );
 }
@@ -91,15 +95,23 @@ export default function App() {
   const [unit, setUnit] = useState('in');
   const [margin, setMargin] = useState(DEFAULT_MARGIN);
   const [marginText, setMarginText] = useState(displayMargin(DEFAULT_MARGIN, 'in'));
+  const [elementMargins, setElementMargins] = useState(DEFAULT_ELEMENT_MARGINS);
+  const [images, setImages] = useState(() => new Map());
+  const [loadingImage, setLoadingImage] = useState(false);
+  const [imageError, setImageError] = useState('');
   const [zoom, setZoom] = useState(1);
   const [mobilePanel, setMobilePanel] = useState('editor');
   const [pageCount, setPageCount] = useState(0);
   const editor = useRef(null);
-  const limit = Math.floor(maxMargin(paper) / toPoints(1, unit) * 100) / 100;
-  const valid = marginText.trim() !== '' && Number.isFinite(margin) && margin >= 0 && margin <= maxMargin(paper);
+  const imageInput = useRef(null);
+  const nextImage = useRef(0);
+  const maxPageMargin = maxMargin(paper, elementMargins);
+  const limit = Math.max(0, Math.floor(maxPageMargin / toPoints(1, unit) * 100) / 100);
+  const valid = marginText.trim() !== '' && Number.isFinite(margin) && margin >= 0 && margin <= maxPageMargin;
+  const marginError = maxPageMargin < 0 ? 'Reduce element margins for this paper size.' : valid ? '' : `Enter 0–${limit} ${unit}.`;
   const request = useMemo(
-    () => (valid ? { markdown, font, paper, margin } : null),
-    [valid, markdown, font, paper, margin],
+    () => (valid ? { markdown, font, paper, margin, elementMargins, images } : null),
+    [valid, markdown, font, paper, margin, elementMargins, images],
   );
   const { result, ready, error } = usePdf(request);
 
@@ -116,8 +128,50 @@ export default function App() {
   function clearDraft() {
     const view = editor.current;
     if (!view) return;
+    setImageError('');
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' }, selection: { anchor: 0 } });
     view.focus();
+  }
+
+  async function addImage(event) {
+    const input = event.currentTarget;
+    const file = input.files[0];
+    input.value = '';
+    const view = editor.current;
+    if (!file || !view) return;
+
+    const initialState = view.state;
+    setLoadingImage(true);
+    setImageError('');
+
+    try {
+      const image = await loadImage(file);
+      if (editor.current !== view) return;
+
+      const key = `paperline-image:${++nextImage.current}`;
+      const alt = file.name.replace(/\.[^.]+$/, '').replace(/[\\[\]]/g, '\\$&').replace(/\s+/g, ' ').trim() || 'Image';
+      const { doc, selection } = view.state;
+      const position = (doc === initialState.doc ? initialState.selection : selection).main.to;
+      const line = doc.lineAt(position);
+      const previousLine = line.number > 1 ? doc.line(line.number - 1) : null;
+      const followingLine = line.number < doc.lines ? doc.line(line.number + 1) : null;
+      const before = line.length ? '\n\n' : previousLine?.length ? '\n' : '';
+      const after = followingLine ? (followingLine.length ? '\n' : '') : '\n\n';
+      const insert = `${before}![${alt}](${key})${after}`;
+
+      setImages((previous) => new Map(previous).set(key, image));
+      view.dispatch({
+        changes: { from: line.to, insert },
+        selection: { anchor: line.to + insert.length },
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+      });
+      view.focus();
+    } catch {
+      setImageError('Couldn’t load this image. Choose a valid PNG, JPEG, WebP, or GIF file.');
+    } finally {
+      setLoadingImage(false);
+    }
   }
 
   function download() {
@@ -152,7 +206,14 @@ export default function App() {
         </div>
       </header>
 
-      <SettingsBar {...{ font, setFont, paper, setPaper, marginText, unit, updateMargin, switchUnit, valid, limit }} />
+      <SettingsBar {...{ font, setFont, paper, setPaper, marginText, unit, updateMargin, switchUnit, marginError, limit }}>
+        <ElementMargins
+          margins={elementMargins}
+          onChange={setElementMargins}
+          paper={paper}
+          pageMargin={Math.min(maxMargin(paper), Math.max(0, margin))}
+        />
+      </SettingsBar>
 
       <div className="mobile-switch" role="group" aria-label="Workspace view">
         <button type="button" aria-pressed={mobilePanel === 'editor'} onClick={() => setMobilePanel('editor')}>Markdown</button>
@@ -166,10 +227,17 @@ export default function App() {
               <span className="pane-icon"><CodeXml size={17} /></span>
               <h2 id="editor-heading">Markdown</h2>
             </div>
-            <button type="button" className="text-button" onClick={clearDraft} disabled={!markdown} title="Start a blank draft. You can undo this in the editor.">
-              <FilePlus2 size={15} /> Blank draft
-            </button>
+            <div className="editor-actions">
+              <input type="file" ref={imageInput} accept="image/png,image/jpeg,image/webp,image/gif" onChange={addImage} hidden />
+              <button type="button" className="text-button" onClick={() => imageInput.current.click()} disabled={loadingImage}>
+                <ImagePlus size={15} /> {loadingImage ? 'Loading image…' : 'Add image'}
+              </button>
+              <button type="button" className="text-button" onClick={clearDraft} disabled={!markdown} title="Start a blank draft. You can undo this in the editor.">
+                <FilePlus2 size={15} /> Blank draft
+              </button>
+            </div>
           </header>
+          {imageError && <p className="image-error" role="alert">{imageError}</p>}
           <MarkdownEditor initialValue={STARTER_MARKDOWN} onChange={setMarkdown} editorRef={editor} />
           <footer className="editor-status">
             <span>{words} {words === 1 ? 'word' : 'words'}</span>
